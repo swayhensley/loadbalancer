@@ -1,3 +1,3 @@
-module github.com/swayhensley/load-balancer
+module github.com/swayhensley/loadbalancer
 
 go 1.27
