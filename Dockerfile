@@ -7,7 +7,8 @@ COPY go.mod ./
 COPY *.go ./
 COPY cmd cmd
 # CGO_ENABLED=0 makes programs that need nothing else, so they run in an empty container.
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/ . ./cmd/demo-server
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/load-balancer . \
+ && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/demo-server ./cmd/demo-server
 
 # Then only the finished program is copied into an empty one. No shell or tools means little to attack.
 FROM scratch AS demo
