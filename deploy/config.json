@@ -1,0 +1,9 @@
+{
+  "listen": ":8080",
+  "admin_listen": ":9090",
+  "servers": ["http://server-1:9001", "http://server-2:9001", "http://server-3:9001"],
+  "health_path": "/healthz",
+  "health_every_seconds": 2,
+  "requests_per_second": 50,
+  "burst": 100
+}

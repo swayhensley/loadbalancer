@@ -1,0 +1,5 @@
+# Prometheus asks the load balancer for its numbers every 5 seconds and keeps them.
+global: {scrape_interval: 5s}
+scrape_configs:
+  - job_name: balancer
+    static_configs: [{targets: ["balancer:9090"]}]

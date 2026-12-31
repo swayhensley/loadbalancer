@@ -1,0 +1,38 @@
+# Everything on one computer: docker compose up --build
+# Then open http://localhost:8080 (the site) and http://localhost:3000 (the dashboard).
+name: load-balancer
+
+x-demo: &demo
+  build: {context: ., target: demo}
+  restart: unless-stopped
+
+services:
+  balancer:
+    build: {context: ., target: balancer}
+    restart: unless-stopped
+    volumes: ["./deploy/config.json:/config/config.json:ro"]
+    # 127.0.0.1 means only this computer can open it. The numbers page has no port here on purpose.
+    ports: ["127.0.0.1:8080:8080"]
+    read_only: true
+    cap_drop: [ALL]
+  server-1: {<<: *demo, hostname: server-1}
+  server-2: {<<: *demo, hostname: server-2}
+  server-3: {<<: *demo, hostname: server-3}
+
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    restart: unless-stopped
+    volumes: ["./deploy/monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
+  grafana:
+    image: grafana/grafana:13.4.1
+    restart: unless-stopped
+    # Anyone on this computer may look, and there is no admin account to break into.
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION: "true"
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/balancer.json
+    volumes:
+      - ./deploy/monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports: ["127.0.0.1:3000:3000"]

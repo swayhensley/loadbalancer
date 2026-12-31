@@ -1,0 +1,74 @@
+# Runs on every push: tests the code, then really starts it with Docker and on Kubernetes.
+name: Check
+on:
+  push: {branches: [main]}
+  pull_request:
+permissions: {contents: read}
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with: {go-version-file: go.mod, cache: false}
+      - name: Is the code tidy?
+        run: test -z "$(gofmt -l .)" && go vet ./...
+      # -race watches for two parts of the program changing the same thing at the same time.
+      - name: Test
+        run: go test -race -count=5 ./...
+
+  containers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Start everything
+        run: docker compose up --build --detach
+      - name: Do all three servers get visitors?
+        run: |
+          curl -s --retry 20 --retry-delay 1 --retry-all-errors --fail http://localhost:8080/
+          sleep 3
+          for i in $(seq 9); do curl -sf http://localhost:8080/; done | sort | uniq -c | tee answers
+          test "$(wc -l < answers)" = 3
+      - name: Does it survive a dead server?
+        run: |
+          docker compose kill server-2
+          for i in $(seq 20); do curl -sf http://localhost:8080/; done | sort | uniq -c | tee answers
+          test "$(wc -l < answers)" = 2
+      - name: Does the monitoring see it?
+        run: |
+          sleep 15
+          docker compose exec -T prometheus wget -qO- 'http://localhost:9090/api/v1/query?query=lb_server_up' | tee /dev/stderr | grep -q server-2
+          curl -sf --retry 20 --retry-delay 2 --retry-all-errors http://localhost:3000/api/health
+      - name: Show what went wrong
+        if: failure()
+        run: docker compose logs
+
+  kubernetes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the containers
+        run: |
+          docker build --target balancer -t load-balancer:local .
+          docker build --target demo -t load-balancer-demo:local .
+      # kind makes a small Kubernetes inside Docker. GitHub's machines already have it.
+      - name: Start on Kubernetes
+        run: |
+          kind create cluster --wait 120s
+          kind load docker-image load-balancer:local load-balancer-demo:local
+          kubectl apply -f deploy/kubernetes.yaml
+          kubectl rollout status statefulset/demo --timeout=120s
+          kubectl rollout status deployment/balancer --timeout=120s
+      - name: Use it like a visitor
+        run: |
+          kubectl port-forward service/balancer 8080:80 &
+          curl -s --retry 20 --retry-delay 1 --retry-all-errors --fail http://localhost:8080/
+          for i in $(seq 9); do curl -sf http://localhost:8080/; done | sort | uniq -c | tee answers
+          test "$(wc -l < answers)" = 3
+      - name: Show what went wrong
+        if: failure()
+        run: kubectl get pods; kubectl describe pods; kubectl logs -l app=balancer

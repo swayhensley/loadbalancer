@@ -1,0 +1,83 @@
+# Runs everything on Kubernetes: three demo servers, and two copies of the load balancer.
+
+# The demo servers. A StatefulSet gives each one a fixed name: demo-0, demo-1 and demo-2.
+# Normally a Kubernetes Service would share the work. Here we want OUR load balancer to do it,
+# so it needs the address of each server.
+apiVersion: v1
+kind: Service
+metadata: {name: demo}
+spec:
+  clusterIP: None        # "headless": no shared address, only a name for each server
+  selector: {app: demo}
+  ports: [{port: 9001}]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: demo}
+spec:
+  serviceName: demo
+  replicas: 3
+  podManagementPolicy: Parallel
+  selector: {matchLabels: {app: demo}}
+  template:
+    metadata: {labels: {app: demo}}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: demo
+          image: load-balancer-demo:local
+          imagePullPolicy: IfNotPresent
+          ports: [{containerPort: 9001}]
+          readinessProbe: {httpGet: {path: /healthz, port: 9001}, periodSeconds: 2}
+          resources: {requests: {cpu: 20m, memory: 16Mi}, limits: {memory: 64Mi}}
+          securityContext: {runAsNonRoot: true, runAsUser: 10001, readOnlyRootFilesystem: true, allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+---
+# The settings file, kept apart from the program.
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: balancer}
+data:
+  config.json: |
+    {
+      "listen": ":8080",
+      "admin_listen": ":9090",
+      "servers": ["http://demo-0.demo:9001", "http://demo-1.demo:9001", "http://demo-2.demo:9001"],
+      "health_path": "/healthz",
+      "health_every_seconds": 2,
+      "requests_per_second": 50,
+      "burst": 100
+    }
+---
+# Two copies of the load balancer, so it isn't the one part that takes everything down when it breaks.
+# Each copy counts visitors by itself, so the real limit for one visitor can be up to twice the setting.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: balancer}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: balancer}}
+  template:
+    metadata:
+      labels: {app: balancer}
+      annotations: {prometheus.io/scrape: "true", prometheus.io/port: "9090"}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: balancer
+          image: load-balancer:local
+          imagePullPolicy: IfNotPresent
+          ports: [{containerPort: 8080}, {containerPort: 9090}]
+          # Not alive: restart it. Not ready: send visitors to the other copy.
+          livenessProbe: {httpGet: {path: /healthz, port: 9090}}
+          readinessProbe: {httpGet: {path: /readyz, port: 9090}, periodSeconds: 2}
+          volumeMounts: [{name: config, mountPath: /config, readOnly: true}]
+          resources: {requests: {cpu: 100m, memory: 32Mi}, limits: {memory: 128Mi}}
+          securityContext: {runAsNonRoot: true, runAsUser: 10001, readOnlyRootFilesystem: true, allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+      volumes: [{name: config, configMap: {name: balancer}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: balancer}
+spec:
+  selector: {app: balancer}
+  ports: [{port: 80, targetPort: 8080}]
